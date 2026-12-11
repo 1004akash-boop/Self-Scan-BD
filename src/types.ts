@@ -12,7 +12,8 @@ export interface ExtractedDocumentData {
   motherNameBn: string;
   motherNameEn: string;
   dateOfBirth: string;
-  idNumber: string;
+  nidNumber: string;
+  birthCertificateNumber: string;
   gender: string;
   address: string;
   bloodGroup: string;
@@ -21,10 +22,30 @@ export interface ExtractedDocumentData {
 
 export type FieldConfidenceMap = Record<keyof ExtractedDocumentData, ConfidenceLevel>;
 
+export type ExtractionErrorCode =
+  | 'INVALID_FORMAT'
+  | 'IMAGE_TOO_LARGE'
+  | 'UNCLEAR_DOCUMENT'
+  | 'AUTH_FAILURE'
+  | 'RATE_LIMIT'
+  | 'NETWORK_ERROR'
+  | 'TIMEOUT'
+  | 'SERVER_ERROR';
+
+export type QuotaScope = 'minute' | 'daily' | 'unknown';
+
+export interface ExtractionErrorPayload {
+  code: ExtractionErrorCode;
+  error: string;
+  quotaScope?: QuotaScope;
+  retryAfterSeconds?: number;
+}
+
 export interface ExtractionResponsePayload {
   data: ExtractedDocumentData;
   confidence: FieldConfidenceMap;
   verificationRequired: Array<keyof ExtractedDocumentData>;
+  rawText: string;
 }
 
 export const EMPTY_EXTRACTED_DATA: ExtractedDocumentData = {
@@ -35,7 +56,8 @@ export const EMPTY_EXTRACTED_DATA: ExtractedDocumentData = {
   motherNameBn: '',
   motherNameEn: '',
   dateOfBirth: '',
-  idNumber: '',
+  nidNumber: '',
+  birthCertificateNumber: '',
   gender: '',
   address: '',
   bloodGroup: '',
@@ -50,7 +72,8 @@ export const DEFAULT_CONFIDENCE_MAP: FieldConfidenceMap = {
   motherNameBn: 'high',
   motherNameEn: 'high',
   dateOfBirth: 'high',
-  idNumber: 'high',
+  nidNumber: 'high',
+  birthCertificateNumber: 'high',
   gender: 'high',
   address: 'high',
   bloodGroup: 'high',

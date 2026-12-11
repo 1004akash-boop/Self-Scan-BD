@@ -52,9 +52,13 @@ export interface TranslationCopy {
     resetAdjustments: string;
     extractButton: string;
     extractingButton: string;
+    cooldownButton: (seconds: number) => string;
+    resetAll: string;
     extractingHint: string;
     stagePreparing: string;
+    stageModelLoading: (percent: number) => string;
     stageOcr: string;
+    stageOcrProgress: (percent: number) => string;
     stageValidating: string;
     cropHint: string;
   };
@@ -80,6 +84,7 @@ export interface TranslationCopy {
     copiedAll: string;
     downloadTxt: string;
     clearAll: string;
+    resetAll: string;
     processAnother: string;
     documentPreview: string;
     zoomIn: string;
@@ -89,6 +94,13 @@ export interface TranslationCopy {
     copiedField: string;
     emptyFieldPlaceholder: string;
     manualEditHint: string;
+    rawOcrTitle: string;
+    rawOcrSubtitle: string;
+    copyRawOcr: string;
+    copiedRawOcr: string;
+    showRawOcr: string;
+    hideRawOcr: string;
+    rawOcrEmpty: string;
   };
   fieldLabels: Record<keyof ExtractedDocumentData, string>;
   workflow: {
@@ -115,6 +127,7 @@ export interface TranslationCopy {
     copiedAll: string;
     downloadedTxt: string;
     clearedAll: string;
+    resetAllSuccess: string;
     extractSuccess: (filled: number) => string;
     extractSuccessCached: (filled: number) => string;
     noFieldsFound: string;
@@ -123,6 +136,18 @@ export interface TranslationCopy {
     pdfLoadError: string;
     copyFailed: string;
     genericError: string;
+    errors: {
+      INVALID_FORMAT: string;
+      IMAGE_TOO_LARGE: string;
+      UNCLEAR_DOCUMENT: string;
+      AUTH_FAILURE: string;
+      RATE_LIMIT: string;
+      RATE_LIMIT_MINUTE: (seconds: number) => string;
+      RATE_LIMIT_DAILY: string;
+      NETWORK_ERROR: string;
+      TIMEOUT: string;
+      SERVER_ERROR: string;
+    };
   };
 }
 
@@ -158,7 +183,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       nativeCamera: 'Device Camera',
       supportedFormats: 'JPG, JPEG, PNG, PDF · Max 12 MB',
       privacyNoticeInline:
-        'Zero retention: documents are processed strictly in memory and cleared immediately after extraction.',
+        '100% browser-based OCR: images never leave your device or touch any external server.',
     },
     editor: {
       previewTitle: 'Document Preview & Image Preprocessing',
@@ -180,11 +205,15 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       contrast: 'Contrast',
       resetAdjustments: 'Reset Filters',
       extractButton: 'Extract Information',
-      extractingButton: 'Processing Document...',
-      extractingHint: 'Recognizing Bangla and English text fields securely...',
-      stagePreparing: 'Optimizing cropped document area...',
-      stageOcr: 'Recognizing Bangla & English fields...',
-      stageValidating: 'Checking field confidence...',
+      extractingButton: 'Processing Locally...',
+      cooldownButton: (seconds) => `Wait ${seconds}s before retry`,
+      resetAll: 'Reset All',
+      extractingHint: 'Recognizing Bangla and English text inside your browser...',
+      stagePreparing: 'Enhancing cropped image contrast...',
+      stageModelLoading: (percent) => `Loading Bengali & English OCR engine (${percent}%)...`,
+      stageOcr: 'Recognizing Bangla & English text on device...',
+      stageOcrProgress: (percent) => `Recognizing Bangla & English text (${percent}%)...`,
+      stageValidating: 'Parsing fields & checking confidence...',
       cropHint: 'Document area framed automatically. Drag corners to adjust.',
     },
     camera: {
@@ -206,11 +235,12 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       verifyBadge: 'Verify',
       confirmVerified: 'Mark Verified',
       verificationNotice:
-        'Fields marked Verify had lower visual clarity or unusual formatting. Original text was preserved without guessing — please check against your document.',
+        'Fields marked Verify had lower OCR confidence, unusual formatting, or Bangla-to-English NID transliteration. Please check against your physical document.',
       copyAll: 'Copy All',
       copiedAll: 'Copied All',
       downloadTxt: 'Download TXT',
       clearAll: 'Clear All',
+      resetAll: 'Reset All',
       processAnother: 'Process Another Document',
       documentPreview: 'Processed Document Preview',
       zoomIn: 'Zoom In',
@@ -220,6 +250,13 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       copiedField: 'Copied',
       emptyFieldPlaceholder: 'Not detected — type manually if needed',
       manualEditHint: 'Unrecognized fields remain blank without guessing. All fields are editable.',
+      rawOcrTitle: 'Recognized OCR Text',
+      rawOcrSubtitle: 'Full text read from the document so you can copy any missed details manually.',
+      copyRawOcr: 'Copy Text',
+      copiedRawOcr: 'Copied',
+      showRawOcr: 'Show OCR Text',
+      hideRawOcr: 'Hide OCR Text',
+      rawOcrEmpty: 'No readable text was recognized from this image. Try rotating upright or increasing contrast.',
     },
     fieldLabels: {
       fullNameBn: 'Full Name (Bangla)',
@@ -229,7 +266,8 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       motherNameBn: "Mother's Name (Bangla)",
       motherNameEn: "Mother's Name (English)",
       dateOfBirth: 'Date of Birth',
-      idNumber: 'NID / Birth Registration Number',
+      nidNumber: 'NID Number',
+      birthCertificateNumber: 'Birth Certificate Number',
       gender: 'Gender',
       address: 'Address',
       bloodGroup: 'Blood Group',
@@ -272,30 +310,30 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       ],
     },
     privacySection: {
-      title: 'Privacy-First Document Processing',
+      title: 'On-Device Privacy Protection',
       subtitle:
-        'Identity records demand strict confidentiality at every step of the pipeline.',
+        'All OCR recognition runs locally inside your browser with zero external transmission.',
       guarantees: [
         {
-          title: 'Zero Permanent Storage',
-          detail: 'Uploaded images and PDFs are never saved to a database or disk storage.',
+          title: '100% Browser-Based OCR',
+          detail: 'Tesseract.js recognizes Bangla and English text directly on your device without sending images to any API.',
         },
         {
-          title: 'Automatic Cleanup',
-          detail: 'In-memory image buffers are cleared immediately once OCR extraction finishes.',
+          title: 'No Database or Storage',
+          detail: 'No localStorage, sessionStorage, IndexedDB, or server database is ever used for personal documents.',
         },
         {
-          title: 'No PII in URLs or Logs',
-          detail: 'Extracted personal details stay strictly inside your active browser session.',
+          title: 'Immediate Memory Cleanup',
+          detail: 'Temporary canvas buffers release right after OCR finishes, and Reset All clears all preview and result data.',
         },
         {
-          title: 'Encrypted Transport',
-          detail: 'Server-side processing uses HTTPS transport with strict no-cache response headers.',
+          title: 'Zero Data Transmission',
+          detail: 'Extracted names, ID numbers, and addresses remain strictly inside your active browser tab.',
         },
       ],
     },
     footer: {
-      copyright: 'Porichoy Scan · Bangladeshi NID & Birth Registration OCR Utility',
+      copyright: 'Porichoy Scan · Local Browser NID & Birth Registration OCR Utility',
       note: 'Always verify extracted official numbers against your physical document.',
     },
     notifications: {
@@ -303,6 +341,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       copiedAll: 'Copied all filled information to clipboard.',
       downloadedTxt: 'Downloaded extracted information as TXT.',
       clearedAll: 'Cleared all extracted fields.',
+      resetAllSuccess: 'Reset complete — uploaded image, preview, and extracted data cleared.',
       extractSuccess: (filled) => `Extraction complete — ${filled} fields recognized.`,
       extractSuccessCached: (filled) =>
         `Loaded instant result for unchanged document (${filled} fields).`,
@@ -312,7 +351,29 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       unsupportedFile: 'Unsupported file type. Please upload JPG, JPEG, PNG, or PDF.',
       pdfLoadError: 'Could not read this PDF file. Please verify it is not password-protected.',
       copyFailed: 'Clipboard access was blocked. Please select and copy the text manually.',
-      genericError: 'Unable to extract information from this document.',
+      genericError: 'Could not process this document inside the browser. Please try again.',
+      errors: {
+        INVALID_FORMAT:
+          'Invalid image format or corrupted file. Please upload a valid JPG, JPEG, PNG, or PDF.',
+        IMAGE_TOO_LARGE:
+          'Image size exceeds the 12 MB processing limit. Please upload or crop a smaller file.',
+        UNCLEAR_DOCUMENT:
+          'The document appears unclear or unreadable. Try cropping closer, rotating upright, or increasing contrast.',
+        AUTH_FAILURE:
+          'Browser OCR engine could not initialize. Please reload the page and try again.',
+        RATE_LIMIT:
+          'OCR engine is busy. Please wait a moment and try again.',
+        RATE_LIMIT_MINUTE: (seconds) =>
+          `OCR engine is busy. Please wait ${seconds} seconds before retrying.`,
+        RATE_LIMIT_DAILY:
+          'OCR engine reached its temporary queue limit. Please try again in a moment.',
+        NETWORK_ERROR:
+          'Could not load local OCR language assets. Please check your connection and try again.',
+        TIMEOUT:
+          'Local document OCR timed out. Try cropping closer to the document text.',
+        SERVER_ERROR:
+          'Browser OCR engine encountered an error. Please reset and try again.',
+      },
     },
   },
   bn: {
@@ -346,7 +407,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       nativeCamera: 'ডিভাইস ক্যামেরা',
       supportedFormats: 'JPG, JPEG, PNG, PDF · সর্বোচ্চ ১২ মেগাবাইট',
       privacyNoticeInline:
-        'তথ্য সংরক্ষণ করা হয় না: প্রক্রিয়াকরণের পর আপনার নথি ও তথ্য তাৎক্ষণিক মুছে ফেলা হয়।',
+        '১০০% ব্রাউজার-ভিত্তিক ওসিআর: আপনার ছবি কখনোই ডিভাইসের বাইরে বা কোনো সার্ভারে পাঠানো হয় না।',
     },
     editor: {
       previewTitle: 'নথির প্রিভিউ ও ছবি সংশোধন',
@@ -368,11 +429,15 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       contrast: 'কনট্রাস্ট',
       resetAdjustments: 'ফিল্টার রিসেট',
       extractButton: 'তথ্য সংগ্রহ করুন',
-      extractingButton: 'তথ্য পড়া হচ্ছে...',
-      extractingHint: 'বাংলা ও ইংরেজি তথ্য নিরাপদে বিশ্লেষণ করা হচ্ছে...',
-      stagePreparing: 'ক্রপ করা অংশ প্রস্তুত করা হচ্ছে...',
-      stageOcr: 'বাংলা ও ইংরেজি তথ্য পড়া হচ্ছে...',
-      stageValidating: 'তথ্যের নির্ভুলতা যাচাই করা হচ্ছে...',
+      extractingButton: 'ব্রাউজারে পড়া হচ্ছে...',
+      cooldownButton: (seconds) => `পুনরায় চেষ্টার জন্য ${seconds} সেকেন্ড অপেক্ষা করুন`,
+      resetAll: 'সব রিসেট করুন',
+      extractingHint: 'আপনার ডিভাইসেই বাংলা ও ইংরেজি তথ্য পড়া হচ্ছে...',
+      stagePreparing: 'ক্রপ করা ছবির মান উন্নত করা হচ্ছে...',
+      stageModelLoading: (percent) => `বাংলা ও ইংরেজি ওসিআর ইঞ্জিন চালু হচ্ছে (${percent}%)...`,
+      stageOcr: 'ডিভাইসেই বাংলা ও ইংরেজি লেখা পড়া হচ্ছে...',
+      stageOcrProgress: (percent) => `বাংলা ও ইংরেজি লেখা পড়া হচ্ছে (${percent}%)...`,
+      stageValidating: 'তথ্য যাচাই ও মিলিয়ে দেখা হচ্ছে...',
       cropHint: 'নথির অংশ স্বয়ংক্রিয়ভাবে নির্বাচিত হয়েছে। প্রয়োজনে কোণা টেনে পরিবর্তন করুন।',
     },
     camera: {
@@ -394,11 +459,12 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       verifyBadge: 'যাচাই করুন',
       confirmVerified: 'সঠিক নিশ্চিত করুন',
       verificationNotice:
-        'হলুদ চিহ্নিত ঘরগুলোতে লেখা অস্পষ্ট বা ফরম্যাট ভিন্ন ছিল। কোনো তথ্য পরিবর্তন বা অনুমান করা হয়নি — মূল নথির সাথে মিলিয়ে নিন।',
+        'হলুদ চিহ্নিত ঘরগুলোতে লেখা অস্পষ্ট, ভিন্ন ফরম্যাট অথবা বাংলা থেকে ইংরেজি রূপান্তর হয়েছে — মূল নথির সাথে মিলিয়ে নিন।',
       copyAll: 'সব কপি করুন',
       copiedAll: 'সব কপি হয়েছে',
       downloadTxt: 'TXT ডাউনলোড',
       clearAll: 'সব মুছুন',
+      resetAll: 'সব রিসেট করুন',
       processAnother: 'অন্য নথি স্ক্যান করুন',
       documentPreview: 'প্রক্রিয়াকৃত নথির প্রিভিউ',
       zoomIn: 'বড় করুন',
@@ -408,6 +474,13 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       copiedField: 'কপি হয়েছে',
       emptyFieldPlaceholder: 'পাওয়া যায়নি — প্রয়োজনে হাতে লিখুন',
       manualEditHint: 'যে তথ্য পড়া যায়নি তা অনুমান না করে খালি রাখা হয়েছে। সব ঘর সম্পাদনাযোগ্য।',
+      rawOcrTitle: 'শনাক্তকৃত ওসিআর টেক্সট',
+      rawOcrSubtitle: 'কোনো তথ্য স্বয়ংক্রিয়ভাবে না বসলে এখান থেকে দেখে বা কপি করে ঘরে বসান।',
+      copyRawOcr: 'টেক্সট কপি',
+      copiedRawOcr: 'কপি হয়েছে',
+      showRawOcr: 'ওসিআর টেক্সট দেখুন',
+      hideRawOcr: 'ওসিআর টেক্সট লুকান',
+      rawOcrEmpty: 'এই ছবি থেকে কোনো স্পষ্ট লেখা পড়া যায়নি। ছবিটি সোজা করে বা কনট্রাস্ট বাড়িয়ে চেষ্টা করুন।',
     },
     fieldLabels: {
       fullNameBn: 'পূর্ণ নাম (বাংলা)',
@@ -417,7 +490,8 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       motherNameBn: 'মাতার নাম (বাংলা)',
       motherNameEn: 'মাতার নাম (ইংরেজি)',
       dateOfBirth: 'জন্ম তারিখ',
-      idNumber: 'এনআইডি / জন্ম নিবন্ধন নম্বর',
+      nidNumber: 'এনআইডি নম্বর',
+      birthCertificateNumber: 'জন্ম নিবন্ধন নম্বর',
       gender: 'লিঙ্গ',
       address: 'ঠিকানা',
       bloodGroup: 'রক্তের গ্রুপ',
@@ -460,29 +534,29 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       ],
     },
     privacySection: {
-      title: 'গোপনীয়তা ও নিরাপত্তা সুরক্ষা',
-      subtitle: 'আপনার ব্যক্তিগত পরিচয় সংক্রান্ত নথির নিরাপত্তা আমাদের সর্বোচ্চ অগ্রাধিকার।',
+      title: 'সম্পূর্ণ ডিভাইস-ভিত্তিক গোপনীয়তা সুরক্ষা',
+      subtitle: 'কোনো সার্ভার বা তৃতীয় পক্ষের এপিআই ছাড়াই সরাসরি আপনার ব্রাউজারে ওসিআর সম্পন্ন হয়।',
       guarantees: [
         {
-          title: 'কোনো স্থায়ী সংরক্ষণ নয়',
-          detail: 'আপলোড করা ছবি বা পিডিএফ কোনো সার্ভার বা ডাটাবেসে সংরক্ষণ করা হয় না।',
+          title: '১০০% ব্রাউজার-ভিত্তিক ওসিআর',
+          detail: 'Tesseract.js সরাসরি আপনার ডিভাইসেই বাংলা ও ইংরেজি তথ্য পড়ে; কোনো ছবি বাইরে পাঠানো হয় না।',
         },
         {
-          title: 'তাৎক্ষণিক মুছে ফেলা',
-          detail: 'তথ্য সংগ্রহ শেষ হওয়ার সাথে সাথেই অস্থায়ী ছবি মেমোরি থেকে মুছে ফেলা হয়।',
+          title: 'কোনো ডাটাবেস বা স্টোরেজ নয়',
+          detail: 'ব্যক্তিগত তথ্য বা ছবি localStorage, sessionStorage বা কোনো ডাটাবেসে সংরক্ষণ করা হয় না।',
         },
         {
-          title: 'লগ বা ইউআরএলে তথ্য নেই',
-          detail: 'সংগৃহীত ব্যক্তিগত তথ্য কখনোই পাবলিক ইউআরএল বা সার্ভার লগে প্রকাশ করা হয় না।',
+          title: 'তাৎক্ষণিক মেমোরি পরিষ্কার',
+          detail: 'ওসিআর শেষেই অস্থায়ী ক্যানভাস ডেটা মুছে ফেলা হয় এবং Reset All সব তথ্য পরিষ্কার করে।',
         },
         {
-          title: 'নিরাপদ প্রক্রিয়াকরণ',
-          detail: 'এনক্রিপ্টেড সংযোগ ও নো-ক্যাশ হেডারের মাধ্যমে সংবেদনশীল তথ্য সুরক্ষিত থাকে।',
+          title: 'শূন্য সার্ভার ট্রান্সমিশন',
+          detail: 'আপনার নাম, এনআইডি বা জন্ম নিবন্ধন তথ্য কেবল আপনার সক্রিয় ব্রাউজার ট্যাবেই সীমাবদ্ধ থাকে।',
         },
       ],
     },
     footer: {
-      copyright: 'Porichoy Scan · বাংলাদেশি এনআইডি ও জন্ম নিবন্ধন তথ্য সংগ্রহকারী',
+      copyright: 'Porichoy Scan · ব্রাউজার-ভিত্তিক বাংলাদেশি এনআইডি ও জন্ম নিবন্ধন ওসিআর',
       note: 'সরকারি কাজে ব্যবহারের আগে সংগৃহীত তথ্য মূল নথির সাথে মিলিয়ে নিন।',
     },
     notifications: {
@@ -490,6 +564,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       copiedAll: 'সকল তথ্য ক্লিপবোর্ডে কপি করা হয়েছে।',
       downloadedTxt: 'সংগৃহীত তথ্য TXT ফাইল হিসেবে ডাউনলোড হয়েছে।',
       clearedAll: 'সকল ঘর খালি করা হয়েছে।',
+      resetAllSuccess: 'সব রিসেট সম্পন্ন — ছবি, প্রিভিউ এবং সংগৃহীত সব তথ্য মুছে ফেলা হয়েছে।',
       extractSuccess: (filled) => `তথ্য সংগ্রহ সম্পন্ন — ${filled}টি তথ্য পাওয়া গেছে।`,
       extractSuccessCached: (filled) =>
         `পূর্ববর্তী স্ক্যান থেকে তাৎক্ষণিক ফলাফল দেখানো হয়েছে (${filled}টি তথ্য)।`,
@@ -499,7 +574,29 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationCopy> = {
       unsupportedFile: 'অসমর্থিত ফাইল। অনুগ্রহ করে JPG, JPEG, PNG বা PDF ফাইল আপলোড করুন।',
       pdfLoadError: 'পিডিএফ ফাইলটি পড়া যায়নি। ফাইলটি পাসওয়ার্ড সুরক্ষিত কি না যাচাই করুন।',
       copyFailed: 'ক্লিপবোর্ডে কপি করা যায়নি। অনুগ্রহ করে লেখাটি সিলেক্ট করে কপি করুন।',
-      genericError: 'এই নথি থেকে তথ্য সংগ্রহ করা সম্ভব হয়নি।',
+      genericError: 'ব্রাউজারে নথিটি প্রক্রিয়া করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+      errors: {
+        INVALID_FORMAT:
+          'ফাইলের ধরন সঠিক নয় বা ছবিটি ত্রুটিপূর্ণ। অনুগ্রহ করে সঠিক JPG, JPEG, PNG বা PDF আপলোড করুন।',
+        IMAGE_TOO_LARGE:
+          'ছবির আকার ১২ মেগাবাইট সীমার বেশি। অনুগ্রহ করে ছোট ফাইল দিন বা ছবি ক্রপ করুন।',
+        UNCLEAR_DOCUMENT:
+          'নথিটি অস্পষ্ট বা পড়া যাচ্ছে না। আরও কাছে থেকে ক্রপ করুন, সোজা করুন অথবা কনট্রাস্ট বাড়িয়ে চেষ্টা করুন।',
+        AUTH_FAILURE:
+          'ব্রাউজার ওসিআর ইঞ্জিন চালু করা যায়নি। অনুগ্রহ করে পেজ রিলোড করে আবার চেষ্টা করুন।',
+        RATE_LIMIT:
+          'ওসিআর ইঞ্জিন বর্তমানে ব্যস্ত। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+        RATE_LIMIT_MINUTE: (seconds) =>
+          `ওসিআর ইঞ্জিন ব্যস্ত আছে। পুনরায় চেষ্টা করতে ${seconds} সেকেন্ড অপেক্ষা করুন।`,
+        RATE_LIMIT_DAILY:
+          'অস্থায়ী ওসিআর কিউ পূর্ণ হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+        NETWORK_ERROR:
+          'ওসিআর ভাষার ফাইল লোড করা যায়নি। অনুগ্রহ করে সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
+        TIMEOUT:
+          'ব্রাউজার ওসিআরে বেশি সময় লাগছে। নথির অংশটি কাছ থেকে ক্রপ করে চেষ্টা করুন।',
+        SERVER_ERROR:
+          'ব্রাউজার ওসিআর প্রক্রিয়াকরণে ত্রুটি ঘটেছে। রিসেট করে আবার চেষ্টা করুন।',
+      },
     },
   },
 };

@@ -1,29 +1,36 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   Eraser,
+  FileText,
   ZoomIn,
   ZoomOut,
   RotateCcw,
 } from 'lucide-react';
-import type { ExtractedDocumentData } from '../types';
+import type { DocumentCategory, ExtractedDocumentData } from '../types';
 import type { TranslationCopy } from '../i18n';
 
 interface ResultsViewProps {
   t: TranslationCopy;
+  documentCategory: DocumentCategory;
   processedPreviewUrl: string;
   data: ExtractedDocumentData;
+  rawText: string;
   verificationFields: Set<keyof ExtractedDocumentData>;
   onMarkVerified: (field: keyof ExtractedDocumentData) => void;
   onChangeField: (field: keyof ExtractedDocumentData, value: string) => void;
   onCopyField: (field: keyof ExtractedDocumentData, label: string, value: string) => Promise<boolean>;
   onCopyAll: () => Promise<boolean>;
+  onCopyRawText: () => Promise<boolean>;
   onDownloadTxt: () => void;
   onClearAll: () => void;
+  onResetAll: () => void;
   onProcessAnother: () => void;
 }
 
@@ -39,7 +46,8 @@ const FIELD_ORDER: Array<{
   { key: 'motherNameBn' },
   { key: 'motherNameEn' },
   { key: 'dateOfBirth', mono: true },
-  { key: 'idNumber', mono: true },
+  { key: 'nidNumber', mono: true },
+  { key: 'birthCertificateNumber', mono: true },
   { key: 'gender' },
   { key: 'address', multiline: true },
   { key: 'bloodGroup', mono: true },
@@ -48,23 +56,44 @@ const FIELD_ORDER: Array<{
 
 export function ResultsView({
   t,
+  documentCategory,
   processedPreviewUrl,
   data,
+  rawText,
   verificationFields,
   onMarkVerified,
   onChangeField,
   onCopyField,
   onCopyAll,
+  onCopyRawText,
   onDownloadTxt,
   onClearAll,
+  onResetAll,
   onProcessAnother,
 }: ResultsViewProps) {
-  const [copiedKey, setCopiedKey] = useState<keyof ExtractedDocumentData | 'all' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<keyof ExtractedDocumentData | 'all' | 'raw' | null>(null);
   const [zoom, setZoom] = useState<number>(1);
 
-  const filledCount = FIELD_ORDER.reduce((count, item) => {
+  const visibleFields = FIELD_ORDER.filter(({ key }) => {
+    if (data[key].trim().length > 0) return true;
+    if (documentCategory === 'nid') {
+      return key !== 'birthCertificateNumber';
+    }
+    return key !== 'nidNumber' && key !== 'bloodGroup';
+  });
+
+  const filledCount = visibleFields.reduce((count, item) => {
     return data[item.key].trim().length > 0 ? count + 1 : count;
   }, 0);
+
+  // Automatically open Recognized OCR Text panel when automatic detection finds few fields
+  const [showRawText, setShowRawText] = useState<boolean>(() => filledCount <= 4);
+
+  useEffect(() => {
+    if (filledCount <= 4) {
+      setShowRawText(true);
+    }
+  }, [filledCount, rawText]);
 
   const needsVerificationCount = verificationFields.size;
 
@@ -88,17 +117,30 @@ export function ResultsView({
     }
   };
 
+  const handleCopyRawClick = async () => {
+    const ok = await onCopyRawText();
+    if (ok) {
+      setCopiedKey('raw');
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === 'raw' ? null : prev));
+      }, 1600);
+    }
+  };
+
   return (
     <section className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       {/* Top Action Header */}
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div>
           <p className="text-xs font-medium text-blue-700 tabular-nums">
-            <span>{data.documentType || t.upload.nidLabel}</span>
+            <span>
+              {data.documentType ||
+                (documentCategory === 'nid' ? t.upload.nidLabel : t.upload.birthLabel)}
+            </span>
             <span aria-hidden="true" className="mx-2 text-slate-300">
               ·
             </span>
-            <span>{t.results.extractedSummary(filledCount, FIELD_ORDER.length)}</span>
+            <span>{t.results.extractedSummary(filledCount, visibleFields.length)}</span>
             {needsVerificationCount > 0 && (
               <>
                 <span aria-hidden="true" className="mx-2 text-slate-300">
@@ -149,6 +191,15 @@ export function ResultsView({
           >
             <Eraser className="h-4 w-4" aria-hidden="true" />
             <span>{t.results.clearAll}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onResetAll}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-2 text-sm font-semibold text-rose-800 transition-colors duration-150 hover:border-rose-300 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            <span>{t.results.resetAll}</span>
           </button>
 
           <button
@@ -229,10 +280,10 @@ export function ResultsView({
           </div>
         </aside>
 
-        {/* Right: 12 Editable Fields with Individual Copy Buttons */}
-        <div className="lg:col-span-7">
+        {/* Right: Editable Fields with Individual Copy Buttons + Recognized OCR Text */}
+        <div className="lg:col-span-7 space-y-6">
           <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100">
-            {FIELD_ORDER.map(({ key, multiline, mono }) => {
+            {visibleFields.map(({ key, multiline, mono }) => {
               const value = data[key];
               const isCopied = copiedKey === key;
               const needsVerify = verificationFields.has(key);
@@ -326,6 +377,77 @@ export function ResultsView({
                 </div>
               );
             })}
+          </div>
+
+          {/* Always-Accessible Recognized OCR Text Fallback */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-blue-700 shrink-0" aria-hidden="true" />
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-slate-900">
+                    {t.results.rawOcrTitle}
+                  </h2>
+                  <p className="text-xs text-slate-500">{t.results.rawOcrSubtitle}</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {rawText.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCopyRawClick}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      copiedKey === 'raw'
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-blue-600 hover:text-blue-700'
+                    }`}
+                  >
+                    {copiedKey === 'raw' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t.results.copiedRawOcr}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t.results.copyRawOcr}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowRawText((prev) => !prev)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                >
+                  {showRawText ? (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t.results.hideRawOcr}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t.results.showRawOcr}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {showRawText && (
+              <div className="mt-3">
+                <textarea
+                  readOnly
+                  rows={6}
+                  value={rawText || t.results.rawOcrEmpty}
+                  aria-label={t.results.rawOcrTitle}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-xs leading-relaxed text-slate-800 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+              </div>
+            )}
           </div>
         </div>
       </div>

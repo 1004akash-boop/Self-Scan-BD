@@ -23,16 +23,24 @@ import {
   type UiLanguage,
 } from './types';
 import {
+  buildPreprocessSignature,
   computeScanFingerprint,
   DEFAULT_ADJUSTMENTS,
   DEFAULT_CROP,
   detectDocumentCropBounds,
   loadImageFromFile,
+  releaseCanvas,
+  renderFastOcrBundle,
   renderPdfPageToDataUrl,
   renderProcessedDocumentImage,
   type CropRect,
   type ImageAdjustments,
 } from './utils/documentImage';
+import {
+  extractDocumentLocally,
+  terminateOcrWorker,
+  warmupOcrWorker,
+} from './utils/localOcr';
 
 const MAX_FILE_SIZE_BYTES = 12 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
@@ -59,9 +67,13 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
     textarea.value = text;
     textarea.setAttribute('readonly', '');
     textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
     textarea.style.opacity = '0';
     document.body.appendChild(textarea);
+    textarea.focus({ preventScroll: true });
     textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
     const ok = document.execCommand('copy');
     document.body.removeChild(textarea);
     return ok;
@@ -88,14 +100,17 @@ export default function App() {
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
   const [isExtracting, setIsExtracting] = useState<boolean>(false);
   const [extractionStage, setExtractionStage] = useState<string | null>(null);
+  const isExtractingRef = useRef<boolean>(false);
 
-  // Results state & in-memory session deduplication cache (cleared on reset/unload)
+  // Results state & in-memory session deduplication cache (text-only payloads, cleared on Reset All or tab close)
   const [processedPreviewUrl, setProcessedPreviewUrl] = useState<string>('');
   const [extractedData, setExtractedData] = useState<ExtractedDocumentData>(EMPTY_EXTRACTED_DATA);
+  const [rawOcrText, setRawOcrText] = useState<string>('');
   const [verificationFields, setVerificationFields] = useState<Set<keyof ExtractedDocumentData>>(
     () => new Set()
   );
   const scanCacheRef = useRef<Map<string, ExtractionResponsePayload>>(new Map());
+  const signatureToFingerprintRef = useRef<Map<string, string>>(new Map());
 
   // Toast notification state
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -119,17 +134,55 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const warmupTimer = window.setTimeout(() => {
+      warmupOcrWorker();
+    }, 350);
+
     return () => {
+      window.clearTimeout(warmupTimer);
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
       }
+      scanCacheRef.current.clear();
+      signatureToFingerprintRef.current.clear();
+      void terminateOcrWorker();
     };
   }, []);
+
+  const clearTemporaryState = useCallback(
+    (clearCache: boolean) => {
+      if (pdfDoc) {
+        void pdfDoc.cleanup().catch(() => {});
+      }
+      isExtractingRef.current = false;
+      setIsExtracting(false);
+      setExtractionStage(null);
+      setSourceImage(null);
+      setFileName('');
+      setPdfDoc(null);
+      setPageCount(1);
+      setCurrentPage(1);
+      setAdjustments(DEFAULT_ADJUSTMENTS);
+      setCrop(DEFAULT_CROP);
+      setProcessedPreviewUrl('');
+      setExtractedData(EMPTY_EXTRACTED_DATA);
+      setRawOcrText('');
+      setVerificationFields(new Set());
+      if (clearCache) {
+        scanCacheRef.current.clear();
+        signatureToFingerprintRef.current.clear();
+      }
+      setViewMode('scanner');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (nativeCameraInputRef.current) nativeCameraInputRef.current.value = '';
+    },
+    [pdfDoc]
+  );
 
   const handleSelectCategory = (category: DocumentCategory) => {
     setDocumentCategory(category);
     if (viewMode === 'results') {
-      handleProcessAnother();
+      clearTemporaryState(false);
     }
     uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
@@ -154,6 +207,9 @@ export default function App() {
     }
 
     try {
+      if (pdfDoc) {
+        void pdfDoc.cleanup().catch(() => {});
+      }
       const loaded = await loadImageFromFile(file);
       setSourceImage(loaded.imageDataUrl);
       setFileName(file.name);
@@ -163,6 +219,9 @@ export default function App() {
       setAdjustments(DEFAULT_ADJUSTMENTS);
       setCrop(DEFAULT_CROP);
       setViewMode('scanner');
+
+      // Preload Bengali + English browser OCR worker while user reviews/crops
+      warmupOcrWorker();
 
       // Auto-frame document margins asynchronously without blocking instant preview
       detectDocumentCropBounds(loaded.imageDataUrl).then((autoCrop) => {
@@ -204,6 +263,7 @@ export default function App() {
 
     setProcessedPreviewUrl(previewUrl);
     setExtractedData(payload.data);
+    setRawOcrText(payload.rawText || '');
     setVerificationFields(new Set(payload.verificationRequired));
     setViewMode('results');
     window.scrollTo({ top: 0 });
@@ -218,89 +278,117 @@ export default function App() {
   };
 
   const handleExtract = async () => {
-    if (!sourceImage || isExtracting) return;
+    // Synchronous guard prevents concurrent OCR runs from rapid double-clicks
+    if (!sourceImage || isExtractingRef.current) return;
+    isExtractingRef.current = true;
     setIsExtracting(true);
     setExtractionStage(t.editor.stagePreparing);
 
+    let processedUrl = '';
+    let ocrCanvas: HTMLCanvasElement | null = null;
     try {
-      const processedUrl = await renderProcessedDocumentImage(
+      const preprocessSignature = buildPreprocessSignature(
         sourceImage,
         adjustments,
         crop,
         documentCategory
       );
-      const fingerprint = await computeScanFingerprint(processedUrl, documentCategory);
 
-      // Avoid repeated API calls when scanning the exact same processed image
+      // Instant fast-path when identical document settings were already recognized in this session
+      const cachedFingerprint = signatureToFingerprintRef.current.get(preprocessSignature);
+      const fastCached = cachedFingerprint ? scanCacheRef.current.get(cachedFingerprint) : undefined;
+      if (fastCached) {
+        try {
+          processedUrl = await renderProcessedDocumentImage(
+            sourceImage,
+            adjustments,
+            crop,
+            documentCategory
+          );
+        } catch {
+          showToast('error', t.notifications.errors.INVALID_FORMAT);
+          return;
+        }
+        applyExtractionPayload(processedUrl, fastCached, true);
+        return;
+      }
+
+      try {
+        const bundle = await renderFastOcrBundle(
+          sourceImage,
+          adjustments,
+          crop,
+          documentCategory
+        );
+        processedUrl = bundle.previewUrl;
+        ocrCanvas = bundle.ocrCanvas;
+      } catch {
+        showToast('error', t.notifications.errors.INVALID_FORMAT);
+        return;
+      }
+
+      const fingerprint = await computeScanFingerprint(processedUrl, documentCategory);
       const cached = scanCacheRef.current.get(fingerprint);
       if (cached) {
+        releaseCanvas(ocrCanvas);
+        ocrCanvas = null;
+        signatureToFingerprintRef.current.set(preprocessSignature, fingerprint);
         applyExtractionPayload(processedUrl, cached, true);
         return;
       }
 
       setExtractionStage(t.editor.stageOcr);
-      const response = await fetch('/api/extract', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const ocrResult = await extractDocumentLocally(
+        processedUrl,
+        documentCategory,
+        adjustments.rotationDeg,
+        (stage, percent) => {
+          if (stage === 'model') {
+            setExtractionStage(t.editor.stageModelLoading(percent));
+          } else {
+            setExtractionStage(
+              percent > 0 ? t.editor.stageOcrProgress(percent) : t.editor.stageOcr
+            );
+          }
         },
-        body: JSON.stringify({
-          documentType: documentCategory,
-          mimeType: 'image/jpeg',
-          imageData: processedUrl,
-        }),
-      });
+        ocrCanvas
+      );
+      ocrCanvas = null;
 
       setExtractionStage(t.editor.stageValidating);
-      const payload = (await response.json()) as Partial<ExtractionResponsePayload> & {
-        error?: string;
-      };
 
-      if (!response.ok || !payload.data) {
-        showToast('error', payload.error || t.notifications.genericError);
-        return;
-      }
-
-      const normalizedPayload: ExtractionResponsePayload = {
-        data: payload.data,
-        confidence: payload.confidence ?? ({} as ExtractionResponsePayload['confidence']),
-        verificationRequired: Array.isArray(payload.verificationRequired)
-          ? payload.verificationRequired
-          : [],
-      };
-
-      // Keep at most 5 recent scan results in browser memory only
-      if (scanCacheRef.current.size >= 5) {
+      // Cache only lightweight extracted text payload (never store extra image buffers)
+      if (scanCacheRef.current.size >= 8) {
         const oldestKey = scanCacheRef.current.keys().next().value;
         if (oldestKey) scanCacheRef.current.delete(oldestKey);
       }
-      scanCacheRef.current.set(fingerprint, normalizedPayload);
+      scanCacheRef.current.set(fingerprint, ocrResult.payload);
+      if (signatureToFingerprintRef.current.size >= 16) {
+        const oldestSig = signatureToFingerprintRef.current.keys().next().value;
+        if (oldestSig) signatureToFingerprintRef.current.delete(oldestSig);
+      }
+      signatureToFingerprintRef.current.set(preprocessSignature, fingerprint);
 
-      applyExtractionPayload(processedUrl, normalizedPayload, false);
+      applyExtractionPayload(ocrResult.previewUrl, ocrResult.payload, false);
     } catch {
-      showToast('error', t.notifications.genericError);
+      showToast('error', t.notifications.errors.UNCLEAR_DOCUMENT);
     } finally {
+      releaseCanvas(ocrCanvas);
+      isExtractingRef.current = false;
       setIsExtracting(false);
       setExtractionStage(null);
     }
   };
 
   const handleProcessAnother = () => {
-    setSourceImage(null);
-    setFileName('');
-    setPdfDoc(null);
-    setPageCount(1);
-    setCurrentPage(1);
-    setAdjustments(DEFAULT_ADJUSTMENTS);
-    setCrop(DEFAULT_CROP);
-    setProcessedPreviewUrl('');
-    setExtractedData(EMPTY_EXTRACTED_DATA);
-    setVerificationFields(new Set());
-    scanCacheRef.current.clear();
-    setViewMode('scanner');
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    if (nativeCameraInputRef.current) nativeCameraInputRef.current.value = '';
+    clearTemporaryState(false);
     window.scrollTo({ top: 0 });
+  };
+
+  const handleResetAll = () => {
+    clearTemporaryState(true);
+    window.scrollTo({ top: 0 });
+    showToast('info', t.notifications.resetAllSuccess);
   };
 
   const handleCopyField = async (
@@ -327,7 +415,8 @@ export default function App() {
       'motherNameBn',
       'motherNameEn',
       'dateOfBirth',
-      'idNumber',
+      'nidNumber',
+      'birthCertificateNumber',
       'gender',
       'bloodGroup',
       'address',
@@ -347,6 +436,18 @@ export default function App() {
     const ok = await copyTextToClipboard(text);
     if (ok) {
       showToast('success', t.notifications.copiedAll);
+    } else {
+      showToast('error', t.notifications.copyFailed);
+    }
+    return ok;
+  };
+
+  const handleCopyRawText = async (): Promise<boolean> => {
+    const text = rawOcrText.trim();
+    if (!text) return false;
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      showToast('success', t.notifications.copiedField(t.results.rawOcrTitle));
     } else {
       showToast('error', t.notifications.copyFailed);
     }
@@ -431,8 +532,10 @@ export default function App() {
         {viewMode === 'results' ? (
           <ResultsView
             t={t}
+            documentCategory={documentCategory}
             processedPreviewUrl={processedPreviewUrl}
             data={extractedData}
+            rawText={rawOcrText}
             verificationFields={verificationFields}
             onMarkVerified={handleMarkVerified}
             onChangeField={(field, val) => {
@@ -441,8 +544,10 @@ export default function App() {
             }}
             onCopyField={handleCopyField}
             onCopyAll={handleCopyAll}
+            onCopyRawText={handleCopyRawText}
             onDownloadTxt={handleDownloadTxt}
             onClearAll={handleClearAll}
+            onResetAll={handleResetAll}
             onProcessAnother={handleProcessAnother}
           />
         ) : (
@@ -633,6 +738,7 @@ export default function App() {
                   extractionStage={extractionStage}
                   onExtract={handleExtract}
                   onReplaceFile={() => fileInputRef.current?.click()}
+                  onResetAll={handleResetAll}
                 />
               )}
             </section>

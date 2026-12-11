@@ -110,7 +110,10 @@ export async function renderPdfPageToDataUrl(
   }).promise;
 
   // JPEG 0.92 encodes significantly faster than full PNG while preserving crisp Bangla diacritics
-  return canvas.toDataURL('image/jpeg', 0.92);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+  canvas.width = 0;
+  canvas.height = 0;
+  return dataUrl;
 }
 
 /**
@@ -134,7 +137,7 @@ export async function detectDocumentCropBounds(sourceDataUrl: string): Promise<C
     ctx.drawImage(img, 0, 0, w, h);
     const { data } = ctx.getImageData(0, 0, w, h);
 
-    // Estimate background color from outer border corners
+    // Estimate background color from outer border corners and ensure corners are reasonably uniform
     const cornerOffsets = [
       0,
       (w - 1) * 4,
@@ -153,7 +156,17 @@ export async function detectDocumentCropBounds(sourceDataUrl: string): Promise<C
     bgG /= 4;
     bgB /= 4;
 
-    const colorDiffThreshold = 26;
+    for (const off of cornerOffsets) {
+      const cornerDrift =
+        Math.abs(data[off] - bgR) +
+        Math.abs(data[off + 1] - bgG) +
+        Math.abs(data[off + 2] - bgB);
+      if (cornerDrift > 110) {
+        return DEFAULT_CROP;
+      }
+    }
+
+    const colorDiffThreshold = 14;
     const rowForegroundRatio = (y: number): number => {
       let fg = 0;
       const rowStart = y * w * 4;
@@ -181,29 +194,29 @@ export async function detectDocumentCropBounds(sourceDataUrl: string): Promise<C
       return fg / h;
     };
 
-    const minFgRatio = 0.08;
+    // Conservative threshold + 6% padding so thin headers or edge digits are never clipped
+    const minFgRatio = 0.008;
     let top = 0;
-    while (top < h * 0.35 && rowForegroundRatio(top) < minFgRatio) top++;
+    while (top < h * 0.28 && rowForegroundRatio(top) < minFgRatio) top++;
 
     let bottom = h - 1;
-    while (bottom > h * 0.65 && rowForegroundRatio(bottom) < minFgRatio) bottom--;
+    while (bottom > h * 0.72 && rowForegroundRatio(bottom) < minFgRatio) bottom--;
 
     let left = 0;
-    while (left < w * 0.35 && colForegroundRatio(left) < minFgRatio) left++;
+    while (left < w * 0.28 && colForegroundRatio(left) < minFgRatio) left++;
 
     let right = w - 1;
-    while (right > w * 0.65 && colForegroundRatio(right) < minFgRatio) right--;
+    while (right > w * 0.72 && colForegroundRatio(right) < minFgRatio) right--;
 
-    const normX = Math.max(0, left / w - 0.02);
-    const normY = Math.max(0, top / h - 0.02);
-    const normMaxX = Math.min(1, (right + 1) / w + 0.02);
-    const normMaxY = Math.min(1, (bottom + 1) / h + 0.02);
+    const normX = Math.max(0, left / w - 0.06);
+    const normY = Math.max(0, top / h - 0.06);
+    const normMaxX = Math.min(1, (right + 1) / w + 0.06);
+    const normMaxY = Math.min(1, (bottom + 1) / h + 0.06);
 
     const cropW = normMaxX - normX;
     const cropH = normMaxY - normY;
 
-    // Only apply auto-trim if meaningful margins (>8%) were found and box stays valid
-    if (cropW >= 0.35 && cropH >= 0.35 && (cropW < 0.94 || cropH < 0.94)) {
+    if (cropW >= 0.45 && cropH >= 0.45 && (cropW < 0.9 || cropH < 0.9)) {
       return {
         x: Number(normX.toFixed(4)),
         y: Number(normY.toFixed(4)),
@@ -256,7 +269,10 @@ export async function renderRotatedPreviewUrl(
   ctx.rotate(totalRad);
   ctx.drawImage(img, -srcW / 2, -srcH / 2, srcW, srcH);
 
-  return canvas.toDataURL('image/jpeg', 0.85);
+  const preview = canvas.toDataURL('image/jpeg', 0.85);
+  canvas.width = 0;
+  canvas.height = 0;
+  return preview;
 }
 
 function applyFastUnsharpMask(imageData: ImageData): ImageData {
@@ -283,8 +299,8 @@ function applyFastUnsharpMask(imageData: ImageData): ImageData {
 }
 
 /**
- * Crops first, applies smart resolution scaling (1560px for NID / 1800px for Birth Certificates),
- * runs optional preprocessing filters, and exports a compact 0.86 JPEG ready for fast OCR.
+ * Crops first, applies smart resolution scaling (1440px for NID / 1650px for Birth Certificates),
+ * runs optional preprocessing filters, and exports a compact 0.84 JPEG ready for fast OCR.
  */
 export async function renderProcessedDocumentImage(
   sourceDataUrl: string,
@@ -293,7 +309,11 @@ export async function renderProcessedDocumentImage(
   documentCategory: DocumentCategory = 'nid'
 ): Promise<string> {
   const img = await loadHtmlImage(sourceDataUrl);
-  const targetMaxDim = documentCategory === 'birth_registration' ? 1800 : 1560;
+  if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+    throw new Error('Invalid image dimensions.');
+  }
+
+  const targetMaxDim = documentCategory === 'birth_registration' ? 1650 : 1440;
 
   const totalRad = ((adjustments.rotationDeg + adjustments.tiltDeg) * Math.PI) / 180;
   const absCos = Math.abs(Math.cos(totalRad));
@@ -341,7 +361,7 @@ export async function renderProcessedDocumentImage(
   const drawH = img.naturalHeight * scaleFactor;
 
   outCtx.save();
-  if (filters) {
+  if (filters && 'filter' in outCtx) {
     outCtx.filter = filters;
   }
   outCtx.translate(scaledCenterX - cropOffsetX, scaledCenterY - cropOffsetY);
@@ -355,7 +375,223 @@ export async function renderProcessedDocumentImage(
     outCtx.putImageData(sharpened, 0, 0);
   }
 
-  return outCanvas.toDataURL('image/jpeg', 0.86);
+  const encoded = outCanvas.toDataURL('image/jpeg', 0.84);
+  outCanvas.width = 0;
+  outCanvas.height = 0;
+  if (!encoded || !encoded.startsWith('data:image/') || encoded.length < 100) {
+    throw new Error('Failed to encode processed image.');
+  }
+  return encoded;
+}
+
+export function releaseCanvas(canvas: HTMLCanvasElement | null): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+function applyContrastStretchInPlace(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number
+): void {
+  const imageData = ctx.getImageData(0, 0, w, h);
+  const data = imageData.data;
+  const pixelCount = w * h;
+  const hist = new Uint32Array(256);
+
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    data[i] = lum;
+    data[i + 1] = lum;
+    data[i + 2] = lum;
+    hist[lum]++;
+  }
+
+  const lowTarget = Math.floor(pixelCount * 0.03);
+  const highTarget = Math.floor(pixelCount * 0.97);
+  let sum = 0;
+  let low = 0;
+  let high = 255;
+  for (let v = 0; v < 256; v++) {
+    sum += hist[v];
+    if (sum >= lowTarget) {
+      low = v;
+      break;
+    }
+  }
+  sum = 0;
+  for (let v = 0; v < 256; v++) {
+    sum += hist[v];
+    if (sum >= highTarget) {
+      high = v;
+      break;
+    }
+  }
+
+  const range = high - low;
+  if (range > 32 && range < 210) {
+    const scale = 255 / range;
+    for (let i = 0; i < data.length; i += 4) {
+      const stretched = Math.max(0, Math.min(255, Math.round((data[i] - low) * scale)));
+      data[i] = stretched;
+      data[i + 1] = stretched;
+      data[i + 2] = stretched;
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+}
+
+/**
+ * Single-pass crop + preview + sharp OCR canvas renderer (1500px NID / 1750px BDRIS)
+ * avoiding duplicate JPEG encode/decode cycles while preserving crisp Bangla diacritics.
+ */
+export async function renderFastOcrBundle(
+  sourceDataUrl: string,
+  adjustments: ImageAdjustments,
+  crop: CropRect,
+  documentCategory: DocumentCategory = 'nid'
+): Promise<{ previewUrl: string; ocrCanvas: HTMLCanvasElement }> {
+  const img = await loadHtmlImage(sourceDataUrl);
+  if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+    throw new Error('Invalid image dimensions.');
+  }
+
+  const targetMaxDim = documentCategory === 'birth_registration' ? 1750 : 1500;
+  const totalRad = ((adjustments.rotationDeg + adjustments.tiltDeg) * Math.PI) / 180;
+  const absCos = Math.abs(Math.cos(totalRad));
+  const absSin = Math.abs(Math.sin(totalRad));
+
+  const natRotW = img.naturalWidth * absCos + img.naturalHeight * absSin;
+  const natRotH = img.naturalWidth * absSin + img.naturalHeight * absCos;
+
+  const rawCropW = Math.max(16, crop.width * natRotW);
+  const rawCropH = Math.max(16, crop.height * natRotH);
+  const cropMaxSide = Math.max(rawCropW, rawCropH);
+  const scaleFactor = cropMaxSide > targetMaxDim ? targetMaxDim / cropMaxSide : 1;
+
+  const outW = Math.max(16, Math.round(rawCropW * scaleFactor));
+  const outH = Math.max(16, Math.round(rawCropH * scaleFactor));
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+  if (!outCtx) {
+    throw new Error('Canvas 2D context unavailable.');
+  }
+
+  outCtx.fillStyle = '#ffffff';
+  outCtx.fillRect(0, 0, outW, outH);
+
+  const brightnessPct = 100 + adjustments.brightness;
+  const contrastPct = 100 + adjustments.contrast;
+  const filters = [
+    brightnessPct !== 100 ? `brightness(${brightnessPct}%)` : '',
+    contrastPct !== 100 ? `contrast(${contrastPct}%)` : '',
+    adjustments.grayscale ? 'grayscale(100%)' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const cropOffsetX = crop.x * natRotW * scaleFactor;
+  const cropOffsetY = crop.y * natRotH * scaleFactor;
+  const scaledCenterX = (natRotW * scaleFactor) / 2;
+  const scaledCenterY = (natRotH * scaleFactor) / 2;
+  const drawW = img.naturalWidth * scaleFactor;
+  const drawH = img.naturalHeight * scaleFactor;
+
+  outCtx.save();
+  if (filters && 'filter' in outCtx) {
+    outCtx.filter = filters;
+  }
+  outCtx.translate(scaledCenterX - cropOffsetX, scaledCenterY - cropOffsetY);
+  outCtx.rotate(totalRad);
+  outCtx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  outCtx.restore();
+
+  if (adjustments.sharpen) {
+    const imgData = outCtx.getImageData(0, 0, outW, outH);
+    const sharpened = applyFastUnsharpMask(imgData);
+    outCtx.putImageData(sharpened, 0, 0);
+  }
+
+  const previewUrl = outCanvas.toDataURL('image/jpeg', 0.86);
+  if (!previewUrl || !previewUrl.startsWith('data:image/') || previewUrl.length < 100) {
+    releaseCanvas(outCanvas);
+    throw new Error('Failed to encode processed image.');
+  }
+
+  // Apply grayscale + gentle contrast stretch directly on the crisp canvas for Tesseract
+  applyContrastStretchInPlace(outCtx, outW, outH);
+  return { previewUrl, ocrCanvas: outCanvas };
+}
+
+/**
+ * Produces a high-contrast grayscale canvas sized for fast Tesseract.js OCR
+ * on Android and desktop browsers, supporting optional 90/180/270 rotation checks.
+ */
+export async function renderOcrEnhancedCanvas(
+  processedDataUrl: string,
+  extraRotationDeg = 0,
+  maxSidePx = 1500
+): Promise<HTMLCanvasElement> {
+  const img = await loadHtmlImage(processedDataUrl);
+  if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+    throw new Error('Invalid image dimensions.');
+  }
+
+  const swap = extraRotationDeg === 90 || extraRotationDeg === 270;
+  const baseW = swap ? img.naturalHeight : img.naturalWidth;
+  const baseH = swap ? img.naturalWidth : img.naturalHeight;
+  const maxSide = Math.max(baseW, baseH);
+  const scale = maxSide > maxSidePx ? maxSidePx / maxSide : 1;
+
+  const w = Math.max(16, Math.round(baseW * scale));
+  const h = Math.max(16, Math.round(baseH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    throw new Error('Canvas 2D context unavailable.');
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+
+  const drawW = img.naturalWidth * scale;
+  const drawH = img.naturalHeight * scale;
+  if (extraRotationDeg !== 0) {
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate((extraRotationDeg * Math.PI) / 180);
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+  } else {
+    ctx.drawImage(img, 0, 0, w, h);
+  }
+
+  applyContrastStretchInPlace(ctx, w, h);
+  return canvas;
+}
+
+/**
+ * Synchronous pre-render key combining source slice + adjustments + crop + document type
+ * so identical re-scans skip both Canvas re-encoding and backend OCR requests.
+ */
+export function buildPreprocessSignature(
+  sourceDataUrl: string,
+  adjustments: ImageAdjustments,
+  crop: CropRect,
+  documentCategory: DocumentCategory
+): string {
+  const srcKey = `${sourceDataUrl.length}:${sourceDataUrl.slice(0, 48)}:${sourceDataUrl.slice(-48)}`;
+  const adjKey = `${adjustments.rotationDeg}:${adjustments.tiltDeg}:${adjustments.brightness}:${adjustments.contrast}:${adjustments.grayscale ? 1 : 0}:${adjustments.sharpen ? 1 : 0}`;
+  const cropKey = `${crop.x.toFixed(4)},${crop.y.toFixed(4)},${crop.width.toFixed(4)},${crop.height.toFixed(4)}`;
+  return `${documentCategory}|${srcKey}|${adjKey}|${cropKey}`;
 }
 
 /**

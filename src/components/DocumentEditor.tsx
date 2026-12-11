@@ -33,9 +33,11 @@ interface DocumentEditorProps {
   crop: CropRect;
   onChangeCrop: (next: CropRect) => void;
   isExtracting: boolean;
+  cooldownSeconds?: number;
   extractionStage: string | null;
   onExtract: () => void;
   onReplaceFile: () => void;
+  onResetAll: () => void;
 }
 
 type DragHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | null;
@@ -52,9 +54,11 @@ export function DocumentEditor({
   crop,
   onChangeCrop,
   isExtracting,
+  cooldownSeconds = 0,
   extractionStage,
   onExtract,
   onReplaceFile,
+  onResetAll,
 }: DocumentEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>(sourceImage);
@@ -252,10 +256,19 @@ export function DocumentEditor({
             type="button"
             disabled={isExtracting}
             onClick={onReplaceFile}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t.editor.replaceFile}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onResetAll}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:border-rose-300 hover:bg-rose-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.editor.resetAll}</span>
           </button>
         </div>
       </div>
@@ -535,7 +548,7 @@ export function DocumentEditor({
           <div className="border-t border-slate-100 pt-4">
             <button
               type="button"
-              disabled={isExtracting}
+              disabled={isExtracting || cooldownSeconds > 0}
               onClick={onExtract}
               className="inline-flex min-h-[50px] w-full items-center justify-center gap-2.5 rounded-xl bg-slate-900 px-6 py-3 text-sm font-semibold text-white shadow-sm transition-colors duration-150 hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 cursor-pointer"
             >
@@ -543,6 +556,11 @@ export function DocumentEditor({
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   <span>{t.editor.extractingButton}</span>
+                </>
+              ) : cooldownSeconds > 0 ? (
+                <>
+                  <ScanLine className="h-4 w-4" aria-hidden="true" />
+                  <span>{t.editor.cooldownButton(cooldownSeconds)}</span>
                 </>
               ) : (
                 <>
